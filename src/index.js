@@ -614,6 +614,46 @@ export default {
     }
 
     // ---------------------------------------------------------------------
+    // UNSUBSCRIBE CUSTOMER TOPICS — the Driver / Partner / Bus app calls this with its own
+    // FCM token so it never receives customer broadcasts ("all_customers" and every "zone_<id>").
+    // Safe to call any number of times (removing a token that is not subscribed is a no-op).
+    // ---------------------------------------------------------------------
+    if (body.type === 'unsubscribe_customer_topics') {
+      const { token } = body;
+      if (!token || typeof token !== 'string') return new Response('token required', { status: 400, headers: corsHeaders });
+      const accessTokenU = await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+      const iidHeadersU = { Authorization: `Bearer ${accessTokenU}`, access_token_auth: 'true', 'Content-Type': 'application/json' };
+      const topicsU = ['all_customers'];
+      try {
+        const zonesU = await rtdbGet(env.FIREBASE_DB_URL.replace(/\/$/, ''), 'app_config/shopZones');
+        if (zonesU && typeof zonesU === 'object') {
+          Object.keys(zonesU).forEach(id => { if (/^[A-Za-z0-9_\-.~%]{1,100}$/.test(id)) topicsU.push('zone_' + id); });
+        }
+      } catch (e) { /* zones are best-effort; all_customers is the important one */ }
+      // Role topics: a Driver app joins "all_drivers", a Partner app joins "all_partners" (and leaves the other one,
+      // because the same installed app can be used as either). body.role = 'driver' | 'partner' (optional).
+      const roleU = String(body.role || '').toLowerCase();
+      if (roleU === 'driver') topicsU.push('all_partners');
+      else if (roleU === 'partner') topicsU.push('all_drivers');
+      else if (roleU === 'bus') topicsU.push('all_drivers', 'all_partners');
+      let joinOkU = true;
+      if (roleU === 'driver' || roleU === 'partner') {
+        const joinTopic = roleU === 'driver' ? 'all_drivers' : 'all_partners';
+        const jr = await fetch(`https://iid.googleapis.com/iid/v1/${token}/rel/topics/${joinTopic}`, { method: 'POST', headers: iidHeadersU }).catch(() => null);
+        joinOkU = !!(jr && jr.ok);
+      }
+      const resU = await Promise.all(topicsU.slice(0, 60).map(t => fetch('https://iid.googleapis.com/iid/v1:batchRemove', {
+        method: 'POST', headers: iidHeadersU,
+        body: JSON.stringify({ to: '/topics/' + t, registration_tokens: [token] }),
+      }).then(r => r.ok).catch(() => false)));
+      const okU = resU.every(Boolean) && joinOkU;
+      return new Response(JSON.stringify({ ok: okU, topics: topicsU.length }), {
+        status: okU ? 200 : 500,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders },
+      });
+    }
+
+    // ---------------------------------------------------------------------
     // TOPIC SUBSCRIBE — a customer device registers its FCM token and asks
     // to be subscribed to the "all_customers" topic, so a single broadcast
     // send (below) reaches every customer without looking up every token
@@ -624,6 +664,8 @@ export default {
     if (body.type === 'subscribe_topic') {
       const { token } = body;
       if (!token) return new Response('token required', { status: 400, headers: corsHeaders });
+      // Driver / Partner / Bus apps must never join the customer topics (they may send role to say so).
+      if (['driver', 'partner', 'bus'].includes(String(body.role || '').toLowerCase())) return new Response(JSON.stringify({ ok: false, skipped: 'not a customer app' }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
       // NEW: optional zone topics. Without them -> old behaviour (all_customers only).
       //   topics: ['zone_<id>', ...]       -> also subscribe to these zone topics
       //   unsubscribeTopics: ['zone_<id>'] -> leave these zone topics (customer moved to another zone)
@@ -694,12 +736,18 @@ export default {
               topic: topicName,
               notification: notificationPayload,
               // heads-up banner: 'nesh_offers' is a HIGH-importance channel created once by the customer app
-              android: { priority: 'high', notification: Object.assign({ channel_id: 'nesh_offers', notification_priority: 'PRIORITY_HIGH', visibility: 'PUBLIC', default_sound: true, default_vibrate_timings: true }, notificationPayload) },
+              android: { priority: 'high', notification: Object.assign((/^(all_customers|zone_)/.test(topicName) ? { channel_id: 'nesh_offers' } : {}), { notification_priority: 'PRIORITY_HIGH', visibility: 'PUBLIC', default_sound: true, default_vibrate_timings: true }, notificationPayload) },
             },
           }),
         }
       );
-      const topicList = zoneIds.length ? zoneIds.map(z => 'zone_' + z) : ['all_customers'];
+      // audience: ['customers','drivers','partners'] (any mix). Missing = customers only, exactly as before.
+      const audList = Array.isArray(body.audience) ? body.audience.filter(a => ['customers', 'drivers', 'partners'].includes(a)) : ['customers'];
+      if (!audList.length) return new Response('audience required', { status: 400, headers: corsHeaders });
+      const topicList = [];
+      if (audList.includes('customers')) (zoneIds.length ? zoneIds.map(z => 'zone_' + z) : ['all_customers']).forEach(t => topicList.push(t));
+      if (audList.includes('drivers')) topicList.push('all_drivers');
+      if (audList.includes('partners')) topicList.push('all_partners');
       const fcmResults = await Promise.all(topicList.map(async t => {
         const r = await sendToTopic(t);
         return { topic: t, ok: r.ok, result: await r.json().catch(() => ({})) };
