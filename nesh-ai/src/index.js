@@ -1,4 +1,6 @@
-// NESH AI Worker v6.1: Gemma 4, customer-support rules + real shops/menu, complete sentences only
+// NESH AI Worker v7: Gemma 4, customer-support rules + real shops/menu, complete sentences only
+// v7: body.find=true -> the AI first works out WHAT the customer wants (dish / grocery / question), fixes speech-to-text
+//     spelling and returns English item names ({type, terms}); the app matches them against the real menu.
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const CATALOG_URL = "https://api.neshapp.in/shops";
 const MAX_LEN = 200;   // the TTS server cuts at 240 characters
@@ -106,6 +108,45 @@ function complete(r) {
   return t;
 }
 
+
+// ---- v7: understand the sentence (fast, JSON only, no thinking) ----
+const FIND_SYS = [
+  "You read ONE sentence spoken in Malayalam (or Manglish/English) by a customer of NESH, a food + grocery delivery app in Kerala.",
+  "The sentence comes from speech-to-text, so words are often misspelled or English words are written in Malayalam letters. Work out what the customer really meant.",
+  "Reply with ONE line of JSON only, no other text: {\"type\":\"product\"|\"chat\"|\"unclear\",\"terms\":[...]}",
+  "type=product: the customer wants to find, order or ask about any dish, drink, snack, fruit, vegetable or grocery item. terms = the item name exactly as an English menu would print it (1 to 3 words, lowercase), then up to 3 other common spellings or synonyms of the SAME item (for example falooda, faluda; tomato; avil milk; kuzhimandi, kuzhi mandi). No filler words, no shop names, no prices.",
+  "type=chat: it is a question or request about orders, delivery, payment, cancel, support, taxi or how the app works. terms = [].",
+  "type=unclear: it does not make sense as a food or grocery request or a question (random or broken words). terms = [].",
+  "Examples: \"ടൊമാറ്റോ ടൊമാറ്റോ\" -> {\"type\":\"product\",\"terms\":[\"tomato\"]}; \"നല്ല ഫലൂദ ഉണ്ട് ഫലൂദ\" -> {\"type\":\"product\",\"terms\":[\"falooda\",\"faluda\"]}; \"ആപ്പിൽ മിൽക്ക് ഒന്ന് എടുക്ക്\" -> {\"type\":\"product\",\"terms\":[\"avil milk\",\"apple milk\"]}; \"വെല്ലുവിളി ഉണ്ടോ\" -> {\"type\":\"unclear\",\"terms\":[]}; \"എൻ്റെ ഓർഡർ എവിടെ\" -> {\"type\":\"chat\",\"terms\":[]}.",
+].join(" ");
+
+function rawText(r) {
+  const c = r && r.choices && r.choices[0];
+  return String((r && r.response) || (c && c.message && c.message.content) || "");
+}
+
+async function findIntent(env, text) {
+  try {
+    const r = await env.AI.run(MODEL, {
+      messages: [{ role: "system", content: FIND_SYS }, { role: "user", content: text }],
+      max_tokens: 100,
+      temperature: 0,
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    const m = rawText(r).match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const j = JSON.parse(m[0]);
+    const type = ["product", "chat", "unclear"].includes(j.type) ? j.type : "";
+    if (!type) return null;
+    const terms = (Array.isArray(j.terms) ? j.terms : [])
+      .map(t => String(t).toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim())
+      .filter(t => t.length >= 2 && t.length <= 30)
+      .slice(0, 5);
+    if (type === "product" && !terms.length) return null;
+    return { type, terms: type === "product" ? terms : [] };
+  } catch (e) { return null; }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -114,6 +155,12 @@ export default {
     try { body = await request.json(); } catch (e) {}
     const text = String(body.text || "").trim().slice(0, 200);
     if (!text) return json({ error: "empty" }, 400);
+
+    if (body.find && !body.debug) {
+      const it = await findIntent(env, text);
+      if (it && (it.type === "product" || it.type === "unclear")) return json(it);
+      // chat (or the AI could not decide): fall through to the normal support answer below
+    }
 
     const list = await catalog();
     const cat = list.length ? pick(list, text) : "";
@@ -137,6 +184,6 @@ export default {
         if (reply) break;
       } catch (e) { err = String(e).slice(0, 200); }
     }
-    return json({ reply, intent: "other", model: MODEL, tries, shops: list.length, err });
+    return json({ type: "chat", reply, intent: "other", model: MODEL, tries, shops: list.length, err });
   },
 };
