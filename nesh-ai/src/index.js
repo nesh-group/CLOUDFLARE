@@ -1,4 +1,4 @@
-// NESH AI Worker v6: Gemma 4, customer-support rules + real shops/menu, complete sentences only
+// NESH AI Worker v6.1: Gemma 4, customer-support rules + real shops/menu, complete sentences only
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const CATALOG_URL = "https://api.neshapp.in/shops";
 const MAX_LEN = 200;   // the TTS server cuts at 240 characters
