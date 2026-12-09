@@ -61,11 +61,29 @@ function pclose(a, b) {
   return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
 }
 const SKIP_TOK = /^(ഫുള്ള്|ഫുൾ|ഫുള്|ഹാഫ്|ക്വാർട്ടർ|വേണം|വേണോ|ഉണ്ടോ|ഓർഡർ|ആഡ്|ചെയ്യൂ|ചെയ്യ|എനിക്ക്|full|half|quarter|add|order|cart|the|have|please)$/;
+function trimSay(t, max) {
+  t = String(t || "").replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const k = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("?"), cut.lastIndexOf("!"));
+  return k > 20 ? cut.slice(0, k + 1) : cut.slice(0, cut.lastIndexOf(" ") > 20 ? cut.lastIndexOf(" ") : max) + ".";
+}
 const wordKeys = txt => [...new Set(String(txt || "").toLowerCase().split(/[\s,.()\-\/&]+/).filter(w => w.length >= 3).map(pkey).filter(k => k.length >= 2))];
 
 let CAT = { t: 0, list: [] };
+let CAT_BUSY = null;
+const ALL_CACHE = new WeakMap();
+function allItems(list) {
+  let a = ALL_CACHE.get(list);
+  if (!a) { a = []; list.forEach(s => s.items.forEach(i => a.push(i))); ALL_CACHE.set(list, a); }
+  return a;
+}
 async function catalog() {
   if (CAT.list.length && Date.now() - CAT.t < 300000) return CAT.list;
+  if (!CAT_BUSY) CAT_BUSY = loadCatalog().finally(() => { CAT_BUSY = null; });
+  return CAT_BUSY;
+}
+async function loadCatalog() {
   try {
     const r = await fetch(CATALOG_URL, {
       signal: AbortSignal.timeout(2500),
@@ -90,8 +108,7 @@ async function catalog() {
 
 function pick(list, text) {
   const words = text.toLowerCase().split(/[\s,.?!]+/).filter(w => w.length >= 2 && !SKIP_TOK.test(w));
-  const all = [];
-  list.forEach(s => s.items.forEach(i => all.push(i)));
+  const all = allItems(list);
   const WK = {}; words.forEach(w => { WK[w] = w.length >= 3 ? pkey(w) : ""; });   // sound keys computed once per word
   const match = (i, w) => i.nl.includes(w) || (i.d && i.d.includes(w)) || (WK[w].length >= 2 && i.ks.some(k => pclose(WK[w], k)));
   // very common words (chicken, rice ...) match hundreds of items and would drown the dish the customer really named: drop them
@@ -207,9 +224,10 @@ function readable(m) {
     if (j.meaning) bits.push("understood: " + j.meaning);
     if (j.action) bits.push("action: " + j.action);
     if (j.terms && j.terms.length) bits.push("items: " + j.terms.join("/"));
+    if (Array.isArray(j.items) && j.items.length) bits.push("item list: " + j.items.map(o => (o.qty || 1) + " " + (o.unit || "piece") + " " + o.name).join(", "));
     if (j.shop) bits.push("shop: " + j.shop);
     if (j.say) bits.push("I said: " + j.say);
-    return bits.join("; ").slice(0, 300);
+    return bits.join("; ").slice(0, 450);
   } catch (e) {
     return raw === "handled by app" ? "(the app answered this itself)" : raw.slice(0, 300);
   }
@@ -221,7 +239,7 @@ async function agent(env, text, history, ctx) {
     .map(m => ({ role: m.role, content: readable(m) }));
   const list = await catalog();
   const cat = list.length ? pick(list, turns.map(m => m.content).join(" ") + " " + text) : "";
-  const messages = [{ role: "system", content: SYSTEM_RULES + AGENT_SYS + (turns.length ? "\nConversation so far (oldest first):\n" + turns.map(m => (m.role === "user" ? "Customer: " : "Me: ") + m.content).join("\n") : "") + "\nApp facts right now: taxi in the customer's area = " + (ctx && ctx.taxi === false ? "NOT available" : "available") + ".\nShops and items:\n" + cat }, ...turns, { role: "user", content: text }];
+  const messages = [{ role: "system", content: SYSTEM_RULES + AGENT_SYS + (turns.length ? "\nConversation so far (oldest first):\n" + turns.map(m => (m.role === "user" ? "Customer: " : "Me: ") + m.content).join("\n") : "") + "\nApp facts right now: taxi in the customer's area = " + (ctx && ctx.taxi === false ? "NOT available" : "available") + ".\nShops and items:\n" + cat }, { role: "user", content: text }];
   // Think only when the customer is correcting / changing something; otherwise answer at once.
   const correcting = turns.length > 0 && /അല്ല|വേണ്ട|മാറ്റ|പകരം|\b(alla|venda|maat+|instead|not|change)\b/i.test(text);
   const ask = async (think) => {
@@ -242,9 +260,15 @@ async function agent(env, text, history, ctx) {
   const t0 = Date.now();
   try { j = await ask(correcting); }
   catch (e) { thinkUsed = correcting ? "timeout->off" : "off(retry)"; j = await ask(false); }   // slow or broken answer: one quick retry without thinking
+  let action = ["search", "add", "suggest", "cart", "orders", "taxi", "home", "talk"].includes(j.action) ? j.action : "talk";
+  let say = /[\u0D00-\u0D7F]/.test(j.say || "") ? trimSay(j.say, 200) : "";
+  if (action === "taxi" && ctx && ctx.taxi === false) {
+    action = "talk";
+    if (!say) say = "ക്ഷമിക്കണം, ഇവിടെ ടാക്സി ലഭ്യമല്ല. ഫുഡോ പലചരക്കോ വേണമെങ്കിൽ പറയൂ.";
+  }
   return {
     dbg: { think: thinkUsed, ms: Date.now() - t0 },
-    action: ["search", "add", "suggest", "cart", "orders", "taxi", "home", "talk"].includes(j.action) ? j.action : "talk",
+    action,
     terms: (Array.isArray(j.terms) ? j.terms : []).map(t => String(t).toLowerCase().replace(/[^a-z ]/g, " ").trim()).filter(t => t.length >= 2).slice(0, 5),
     shop: String(j.shop || "").slice(0, 40),
     items: (Array.isArray(j.items) ? j.items : []).slice(0, 12).map(o => {
@@ -258,7 +282,7 @@ async function agent(env, text, history, ctx) {
         unit: ["kg", "g", "l", "ml"].includes(u) ? u : "piece",
       };
     }).filter(o => o.name.length >= 2),
-    say: /[\u0D00-\u0D7F]/.test(j.say || "") ? String(j.say).slice(0, 200) : "",
+    say,
     meaning: String(j.meaning || "").slice(0, 120),
   };
 }
@@ -270,6 +294,7 @@ export default {
     if (request.method !== "POST") return json({ error: "POST only" }, 405);
     let body = {};
     try { body = await request.json(); } catch (e) {}
+    if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
     const text = String(body.text || "").trim().slice(0, 500);
     if (!text) return json({ error: "empty" }, 400);
 
