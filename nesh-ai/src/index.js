@@ -205,10 +205,12 @@ async function agent(env, text, history, ctx) {
       return JSON.parse(rawText(r).match(/\{[\s\S]*\}/)[0]);
     } finally { clearTimeout(timer); }
   };
-  let j;
+  let j, thinkUsed = correcting ? "on" : "off";
+  const t0 = Date.now();
   try { j = await ask(correcting); }
-  catch (e) { j = await ask(false); }   // slow or broken answer: one quick retry without thinking
+  catch (e) { thinkUsed = correcting ? "timeout->off" : "off(retry)"; j = await ask(false); }   // slow or broken answer: one quick retry without thinking
   return {
+    dbg: { think: thinkUsed, ms: Date.now() - t0 },
     action: ["search", "add", "suggest", "cart", "orders", "taxi", "home", "talk"].includes(j.action) ? j.action : "talk",
     terms: (Array.isArray(j.terms) ? j.terms : []).map(t => String(t).toLowerCase().replace(/[^a-z ]/g, " ").trim()).filter(t => t.length >= 2).slice(0, 5),
     shop: String(j.shop || "").slice(0, 40),
