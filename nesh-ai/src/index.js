@@ -160,7 +160,7 @@ function pick(list, text) {
     const rest = s.items.filter(i => !hit.includes(i));
     const fmt = i => i.n + (i.d ? " = " + i.d : "");
     const line = s.n + " [" + shopState(s) + "]: " + hit.slice(0, 10).concat(rest).slice(0, hit.length ? 10 : 6).map(fmt).join(", ") + "\n";
-    if (out.length + line.length > 3000) break;
+    if (out.length + line.length > 2200) break;
     out += line;
   }
   return out;
@@ -222,7 +222,7 @@ async function runAI(env, params) {
       });
       if (!r.ok) throw new Error("ext " + r.status);
       const j = await r.json();
-      if (rawText(j)) { j._via = "groq"; return j; }
+      if (rawText(j)) { j._via = "groq"; try { const u = j.usage || {}; j._tok = (u.prompt_tokens || 0) + " in (" + (((u.prompt_tokens_details || {}).cached_tokens) || 0) + " cached) / " + (u.completion_tokens || 0) + " out"; } catch (e) {} return j; }
       throw new Error("ext empty");
     } catch (e) { EXT_DOWN = Date.now() + 30000; }
   }
@@ -309,7 +309,7 @@ function readable(m) {
 
 async function agent(env, text, history, ctx, altsIn) {
   const alts = (Array.isArray(altsIn) ? altsIn : []).map(a => String(a || "").trim().slice(0, 200)).filter((a, i, arr) => a && a !== text && arr.indexOf(a) === i).slice(0, 5);
-  const turns = (Array.isArray(history) ? history : []).slice(-8)
+  const turns = (Array.isArray(history) ? history : []).slice(-6)
     .filter(m => m && (m.role === "user" || m.role === "assistant"))
     .map(m => ({ role: m.role, content: readable(m) }));
   const list = await catalog();
@@ -319,7 +319,7 @@ async function agent(env, text, history, ctx, altsIn) {
   const correcting0 = turns.length > 0 && /അല്ല|വേണ്ട|മാറ്റ|പകരം|\b(alla|venda|maat+|instead|not|change)\b/i.test(text);
   // think when correcting, or when items have to be matched to the list (Malayalam words, numbers/several items, or several possible readings)
   const correcting = (THINK_CORRECT && correcting0) || (THINK_NAMES && list.length > 0 && (/[\u0D00-\u0D7F]/.test(text) || /[0-9,]/.test(text) || alts.length > 1));
-  let via = "";
+  let via = "", tok = "";
   const ask = async (think, cap) => {
     const run = runAI(env, {
       messages,
@@ -331,7 +331,7 @@ async function agent(env, text, history, ctx, altsIn) {
     const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error("slow")), think ? 6000 : (cap || (text.length > 60 ? 8000 : 5000))); });
     try {
       const r = await Promise.race([run, limit]);
-      via = (r && r._via) || via;
+      via = (r && r._via) || via; tok = (r && r._tok) || tok;
       return JSON.parse(rawText(r).match(/\{[\s\S]*\}/)[0]);
     } finally { clearTimeout(timer); }
   };
@@ -346,7 +346,7 @@ async function agent(env, text, history, ctx, altsIn) {
     if (!say) say = "ക്ഷമിക്കണം, ഇവിടെ ടാക്സി ലഭ്യമല്ല. ഫുഡോ പലചരക്കോ വേണമെങ്കിൽ പറയൂ.";
   }
   return {
-    dbg: { think: thinkUsed, ms: Date.now() - t0, via },
+    dbg: { think: thinkUsed, ms: Date.now() - t0, via, tok },
     action,
     terms: (Array.isArray(j.terms) ? j.terms : []).map(t => String(t).toLowerCase().replace(/[^a-z ]/g, " ").trim()).filter(t => t.length >= 2).slice(0, 5),
     shop: String(j.shop || "").slice(0, 40),
