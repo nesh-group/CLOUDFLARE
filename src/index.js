@@ -723,9 +723,8 @@ export default {
       const serviceAccount2 = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
       const projectId2 = serviceAccount2.project_id;
       const accessToken2 = await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT_JSON);
-      const notificationPayload = image
-        ? { title, body: msgBody, image }
-        : { title, body: msgBody };
+      // no photo -> NESH logo on the side of the notification
+      const notificationPayload = { title, body: msgBody, image: image || 'https://neshapp.in/icon-192.png' };
       const sendToTopic = (topicName) => fetch(
         `https://fcm.googleapis.com/v1/projects/${projectId2}/messages:send`,
         {
@@ -1281,6 +1280,10 @@ export default {
               notification: { channel_id: channelId, sound: soundName, title: notifTitle, body: notifBody },
             },
           };
+      // customer order updates / reminders: NESH logo on the side
+      if (dataPayload.type === 'order_status' && message.android.notification) {
+        message.android.notification.image = 'https://neshapp.in/icon-192.png';
+      }
       const fcmRes = await fetch(
         `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`,
         {
@@ -1707,7 +1710,7 @@ async function runLoyaltyReminderSweep(env) {
         token,
         notification: { title, body },
         data: { type: 'order_status', orderId: '', restId: '' },
-        android: { priority: 'high', notification: { channel_id: 'order_status_alerts', sound: 'default', title, body } },
+        android: { priority: 'high', notification: { channel_id: 'order_status_alerts', sound: 'default', title, body, image: 'https://neshapp.in/icon-192.png' } },
       } }),
     }).catch(() => {});
   }
