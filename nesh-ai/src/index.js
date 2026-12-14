@@ -271,7 +271,9 @@ const THINK_CORRECT = false;  // v11: thinking OFF also when the customer correc
 const AGENT_LINES = [
   "You are the brain of the NESH delivery app voice assistant in Kerala (food, grocery, taxi). The customer speaks Malayalam, Manglish or English through speech-to-text, so words may be misspelled.",
   "Use the whole conversation. If the customer corrects or changes something (not that, make it chicken, another shop), update the earlier request; keep what was not changed.",
-  "Reply with ONE JSON object only, keys in this exact order: {\"recall\":\"\",\"meaning\":\"what the customer wants now, short English\",\"action\":\"search|add|suggest|cart|orders|taxi|home|talk\",\"terms\":[],\"shop\":\"\",\"items\":[],\"category\":\"\",\"browse\":\"\",\"say\":\"\"}",
+  "Reply with ONE JSON object only, keys in this exact order: {\"recall\":\"\",\"meaning\":\"what the customer wants now, short English\",\"action\":\"search|add|suggest|cart|orders|taxi|home|talk\",\"terms\":[],\"shop\":\"\",\"items\":[],\"category\":\"\",\"browse\":\"\",\"filter\":{},\"say\":\"\"}",
+  "OPEN QUESTIONS: customers ask anything in any wording (for guests, a party, kids, breakfast, rainy day, tired, what goes with something, a fixed amount for some people). Never require a fixed phrase. Understand the need and answer it: when items would help, use action suggest with up to 5 item words that really exist in the Shops and items list, plus filter if money was mentioned, and say one short natural sentence that answers what was asked. When no items are needed, use talk and answer the exact question.",
+  "BUDGET: when the customer mentions a price or budget, set filter. filter.max = upper price in rupees (under 200, 200 രൂപയ്ക്ക് താഴെ -> 200), filter.min = lower price (above 500 -> 500), filter.sort = low for cheap / low budget / വില കുറഞ്ഞ, high for premium / expensive / വില കൂടിയ. filter.section = grocery for grocery items, otherwise food. Then action search, put the price in meaning, and still fill category, browse or terms for the kind of item asked (none = any item). Never list prices in say. With no price or budget, filter is {}.",
   "recall = ONE very short English line (max 15 words), written first: does the new sentence refer to the earlier chat (that, it, same again, what did I ask, what did you say, before, instead)? If yes, say which earlier item or answer it points to; if there is no earlier chat or no link, write none.",
   "FACTS: Obey App facts. If taxi is NOT available and the customer asks for a taxi or auto, use action talk and say in Malayalam, in your own natural words, that taxi is not available here, and offer food or grocery help. Never open taxi then. Use the same way of thinking for every question: check recall and the facts, then answer the exact question naturally, like a person, not a fixed line.",
   "MEMORY: The earlier turns are in the Conversation so far. If the customer asks about it (what did I ask or say, what did you say, what was that, repeat), answer from it in say, with action talk. If they say the same again, that one, it, or another one, reuse the earlier item in terms and use action search or add. Only this chat is remembered; for past orders use action orders. Never say an order was placed.",
@@ -363,8 +365,12 @@ async function agent(env, text, history, ctx, altsIn) {
   const CATS = ["veg", "nonveg", "chicken", "beef", "mutton", "fish", "prawn", "seafood", "egg"];
   const category = CATS.includes(String(j.category || "").toLowerCase().trim()) ? String(j.category).toLowerCase().trim() : "";   // v16: a whole kind of dish (veg / chicken / beef ...)
   const browse = category ? "" : String(j.browse || "").toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim().slice(0, 30);   // v17: all items of a group / ingredient (drinks, watermelon, jackfruit ...)
-  if (category || browse) action = "search";
+  const fl = j.filter || {}, num = v => (Number(v) > 0 && Number(v) <= 100000 ? Number(v) : 0);
+  const sort = ["low", "high"].includes(fl.sort) ? fl.sort : "";
+  const filter = num(fl.max) || num(fl.min) || sort ? { max: num(fl.max), min: num(fl.min), sort, section: fl.section === "grocery" ? "grocery" : "food" } : null;
+  if (category || browse || filter) action = "search";
   return {
+    filter,
     category,
     browse,
     dbg: { think: thinkUsed, ms: Date.now() - t0, via, tok },
@@ -412,7 +418,7 @@ const FOLLOW = /(അത്|അതു|ഇത്|ഇതു|അതേ|അതിൽ|
 const HELP = /(ക്യാൻസൽ|റീഫണ്ട്|പേയ്മെ|ലൊക്കേഷൻ|അഡ്രസ്|ട്രാക്ക്|എങ്ങനെ|cancel|refund|payment|location|address|track|engane|how )/i;
 const STOCK = /(ഉണ്ടോ|കിട്ടുമോ|സ്റ്റോക്ക്|വില|തുറന്ന|stock|price|available|undo|open|closed|ഓപ്പൺ|ഓപ്പണ്|അടച്ച|ക്ലോസ്|ക്ലോസ്ഡ്)/i;
 async function cachedAgent(env, text, history, c, alts) {
-  const key = env.QA && text.length <= 120 && !/\d{5,}/.test(text) ? qaNorm(text) : "";
+  const key = env.QA && text.length <= 120 && !/\d{5,}/.test(text) && !/(രൂപ|₹|\brs\b|rupees?|താഴെ|ബഡ്ജറ്റ്|ബജറ്റ്|budget|വില കുറ|കുറഞ്ഞ വില|ചീപ്പ്|cheap|വില കൂടി|കൂടിയ വില|പ്രീമിയം|premium|under|below|above)/i.test(text) ? qaNorm(text) : "";
   const noHist = !(Array.isArray(history) && history.length), taxiOk = !(c && c.taxi === false);
   const standalone = noHist || (key.split(" ").length >= 3 && !FOLLOW.test(text));
   let old = null;
