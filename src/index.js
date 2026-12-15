@@ -1148,6 +1148,8 @@ export default {
       });
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
     } else if (notifType === 'otp') {
+      // Disabled: this path had no authentication, so anyone could send SMS from the shop phone.
+      return new Response('OTP relay is disabled', { status: 410, headers: corsHeaders });
       // ---------------- OTP SMS RELAY (silent, no ring, no tray notification) ----------------
       // Called by the customer app right after it writes a fresh code to
       // otp_requests/{number} in Firebase. Finds whichever single
